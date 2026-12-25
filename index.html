@@ -650,6 +650,14 @@ function bmiLabel(b){return b<18.5?"Underweight":b<25?"Healthy":b<30?"Overweight
 
 
 
+/* ================= IN-APP QUESTION (instead of the phone's plain pop-up) ================= */
+let askYes=null;
+function appConfirm(title,text,yesLabel,onYes,danger){
+  askYes=onYes;
+  $("#sheetBox").innerHTML=`<h2 style="margin:0 0 6px;font-size:18px">${esc(title)}</h2><div class="muted" style="line-height:1.5">${esc(text)}</div>
+  <div class="row" style="gap:8px;margin-top:16px"><button class="btn light" style="flex:1" onclick="closeSheet()">Cancel</button><button class="btn ${danger?"red":""}" style="flex:1" onclick="closeSheet();const f=askYes;askYes=null;f&&f()">${esc(yesLabel)}</button></div>`;
+  $("#sheet").classList.add("show");
+}
 /* ================= BACKUP & RESTORE ================= */
 async function packData(){
   const d={...S}; delete d.aiCache; // AI answers can be fetched again, keep backup small
@@ -694,9 +702,38 @@ function restoreSheet(){
 async function doRestore(){
   let d; try{ d=await unpackData($("#rsT").value); }catch(e){ toast("This is not a NutriTrack backup code"); return; }
   if(!d||typeof d!=="object"||!d.logs){ toast("This backup looks empty"); return; }
-  if(!confirm("Replace the data on this phone with this backup?")) return;
-  S=Object.assign({profile:null,logs:{},weights:[],custom:[],plan:null,recent:[],usdaKey:"",ai:null},d); save();
-  closeSheet(); applyTheme(); tab=S.profile?"today":"profile"; curDate=new Date(); render(); toast("Data restored ✓");
+  applyBackup(d);
+}
+function applyBackup(d){
+  const days=Object.keys(d.logs||{}).filter(k=>(d.logs[k].items||[]).length).length;
+  appConfirm("Restore this backup?",`It has ${days} days of food logs. It will replace the data on this phone.`,"Restore",()=>{
+    S=Object.assign({profile:null,logs:{},weights:[],custom:[],plan:null,recent:[],usdaKey:"",ai:null},d); save();
+    applyTheme(); tab=S.profile?"today":"profile"; curDate=new Date(); render(); toast("Data restored ✓"); });
+}
+/* backup as a FILE on the phone */
+const hasFile=()=>typeof NativeFile!=="undefined";
+function backupJSON(){ const d={...S}; delete d.aiCache; return JSON.stringify({app:"NutriTrack",version:APP_VERSION,saved:new Date().toISOString(),data:d}); }
+function backupName(){ return "NutriTrack-backup-"+dkey(new Date())+".json"; }
+function saveBackupFile(){
+  const txt=backupJSON();
+  if(hasFile()){ try{ NativeFile.save(backupName(),txt); }catch(e){ toast("Could not open the save screen"); } return; }
+  try{ const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([txt],{type:"application/json"})); a.download=backupName(); document.body.appendChild(a); a.click(); a.remove(); S.lastBackup=Date.now(); save(); toast("Backup file saved"); }
+  catch(e){ toast("Saving files works in the Android app"); }
+}
+window.onFileSaved=function(ok){ if(ok){ S.lastBackup=Date.now(); save(); toast("Backup file saved ✓"); if(tab==="profile") render(true); } else toast("Backup was not saved"); };
+async function restoreFromFile(inp){
+  const f=inp.files&&inp.files[0]; inp.value=""; if(!f) return;
+  let txt=""; try{ txt=await f.text(); }catch(e){ toast("Could not read this file"); return; }
+  let d=null;
+  try{ const j=JSON.parse(txt); d=j&&j.app==="NutriTrack"?j.data:(j&&j.logs?j:null); }catch(e){ try{ d=await unpackData(txt); }catch(e2){} }
+  if(!d||!d.logs){ toast("This is not a NutriTrack backup file"); return; }
+  applyBackup(d);
+}
+function autoBackup(){ // once a month, quietly save a backup file in Downloads/NutriTrack
+  if(!hasFile()||S.autoBackup===false) return;
+  const mk=dkey(new Date()).slice(0,7); if(S.lastAutoBackup===mk) return;
+  const days=Object.keys(S.logs).filter(k=>S.logs[k].items.length).length; if(days<3) return;
+  try{ if(NativeFile.autoSave("NutriTrack-auto-backup-"+mk+".json",backupJSON())){ S.lastAutoBackup=mk; S.lastBackup=Date.now(); save(); } }catch(e){}
 }
 
 /* ================= EDIT LOGGED FOOD ================= */
@@ -1098,13 +1135,18 @@ function rWorkout(){
   if(wkTab==="routines"){
     h+=ROUTINES.map((r,ri)=>`<div class="card"><h2>${esc(r.name)} <span class="muted small">${r.time}</span></h2>${r.note?`<div class="muted small" style="margin-bottom:6px">${esc(r.note)}</div>`:""}
       ${r.items.map(([id,sr])=>{const e=exById(id);return `<div class="item" style="cursor:pointer" onclick="exSheetOpen('${id}','${sr}')"><div class="row" style="gap:10px"><svg class="fig" viewBox="0 -14 200 162" style="width:64px">${figSVG(e,0.5)}</svg><div><div class="n">${esc(e.name)}</div><div class="muted small">${esc(sr)} · rest ${esc(e.rest)}</div></div></div><span class="muted">›</span></div>`}).join("")}
+      <a class="btn light block" style="display:block;text-align:center;text-decoration:none;margin-top:8px" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(r.name.replace(/\(.*?\)/g,"")+" workout follow along")}">▶ Find a follow-along video on YouTube</a>
       <button class="btn block" style="margin-top:8px" onclick="logRoutine(${ri})">I did this workout – add to today</button></div>`).join("");
     $("#main").innerHTML=h; return;
   }
   h+=`<div class="card"><input id="wq" placeholder="Search muscle or exercise, e.g. chest, abs, biceps" value="${esc(wkQ)}" autocomplete="off">
+    <a id="ytLink" class="btn light block" style="display:block;text-align:center;text-decoration:none;margin-top:8px" target="_blank" rel="noopener" href="#">▶ Search YouTube workout videos</a>
     <div style="display:flex;gap:6px;overflow-x:auto;margin-top:10px;padding-bottom:2px">${GROUPS.map(([g,l])=>`<button class="btn ${wkGroup===g?"":"light"}" style="padding:7px 12px;font-size:13px;white-space:nowrap" onclick="wkGroup='${g}';render(true)">${l}</button>`).join("")}</div></div><div id="exList"></div>`;
   $("#main").innerHTML=h;
-  $("#wq").addEventListener("input",e=>{wkQ=e.target.value;exList()});
+  const ytUpd=()=>{ const a=$("#ytLink"); if(!a) return; const q=wkQ.trim();
+    a.href="https://www.youtube.com/results?search_query="+encodeURIComponent((q?q+" workout":"home workout for beginners")+" exercises");
+    a.textContent=q?`▶ Search YouTube: "${q} workout"`:"▶ Search YouTube workout videos"; };
+  $("#wq").addEventListener("input",e=>{wkQ=e.target.value;exList();ytUpd()}); ytUpd();
   exList();
 }
 function exList(){
@@ -1128,6 +1170,7 @@ function exSheetOpen(id,sr){
   <div class="grid3" style="margin-top:10px;text-align:center"><div style="background:var(--tile);border-radius:12px;padding:8px"><b>${esc(sr||e.sets)}</b><div class="muted small">sets × reps</div></div>
   <div style="background:var(--tile);border-radius:12px;padding:8px"><b>${esc(e.rest)}</b><div class="muted small">rest between sets</div></div><div style="background:var(--tile);border-radius:12px;padding:8px"><b>${esc(e.level)}</b><div class="muted small">level</div></div></div>
   <div style="margin-top:10px"><b>Muscles:</b> ${esc(e.muscles.join(", "))}<br><b>Equipment:</b> ${esc(e.equip)}</div>
+  <a class="btn block" style="display:block;text-align:center;text-decoration:none;margin-top:10px;background:#dc2626;color:#fff" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(e.name+" proper form how to")}">▶ Watch "${esc(e.name)}" videos on YouTube</a>
   <h3 style="font-size:15px;margin:12px 0 4px">How to do it</h3><ol style="margin:0;padding-left:20px;line-height:1.55">${e.steps.map(x=>`<li>${esc(x)}</li>`).join("")}</ol>
   <h3 style="font-size:15px;margin:12px 0 4px">Tips</h3><div style="line-height:1.55">${e.tips.map(x=>`✓ ${esc(x)}`).join("<br>")}</div>
   <h3 style="font-size:15px;margin:12px 0 4px">Common mistakes</h3><div style="line-height:1.55">${e.mistakes.map(x=>`✗ ${esc(x)}`).join("<br>")}</div>
@@ -1165,7 +1208,7 @@ function logRoutine(ri){
 (()=>{const st=document.createElement("style");st.textContent=FIG_CSS;document.head.appendChild(st);})();
 
 /* ================= APP VERSION & IN-APP UPDATES ================= */
-const APP_VERSION = "1.5.1";
+const APP_VERSION = "1.6.0";
 const DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/Rahulc340/NutriTrack-updates/main/";
 const hasUpd=()=>typeof NativeUpd!=="undefined";
 function verGt(a,b){const x=String(a).split(".").map(Number),y=String(b).split(".").map(Number);for(let i=0;i<Math.max(x.length,y.length);i++){if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0)}return false}
@@ -1319,12 +1362,21 @@ window.onSteps=function(v){
   if(tab==="today"||tab==="progress") render(true);
 };
 window.onStepPermission=function(ok){
-  if(ok){ toast("Step counting is on ✓"); NativeSteps.readSteps(); }
+  if(ok){ toast("Step counting is on ✓"); if(stepMode()==="motion"){ try{NativeSteps.startCounting();}catch(e){} syncMotionSteps(); } else NativeSteps.readSteps(); }
   else { toast("Permission not given – you can type your steps"); }
   if(tab==="today") render(true);
 };
-window.onAppResume=function(){ try{ if(hasNative()&&NativeSteps.hasPermission()&&S.stepsOn) NativeSteps.readSteps(); }catch(e){} };
-function stepsTurnOn(){ S.stepsOn=true; save(); if(NativeSteps.hasPermission()) { NativeSteps.readSteps(); toast("Step counting is on ✓"); } else NativeSteps.requestPermission(); }
+function stepMode(){ try{ return NativeSteps.mode?NativeSteps.mode():(NativeSteps.hasSensor()?"sensor":"none"); }catch(e){ return "none"; } }
+function syncMotionSteps(){ // motion-sensor counting: the phone keeps a count for each day
+  try{ for(let i=0;i<7;i++){ const d=new Date(); d.setDate(d.getDate()-i); const k=dkey(d); const v=NativeSteps.stepsFor(k);
+      if(v>0){ const L=dayLog(k); if(L.stepsManual==null) L.steps=v; } } save(); }catch(e){}
+  if(tab==="today"||tab==="progress") render(true);
+}
+window.onAppResume=function(){ try{ if(!hasNative()||!S.stepsOn||!NativeSteps.hasPermission()) return;
+    if(stepMode()==="motion"){ NativeSteps.startCounting(); syncMotionSteps(); } else NativeSteps.readSteps(); }catch(e){} };
+window.onStepsLive=function(){ if(stepMode()==="motion") syncMotionSteps(); };
+function stepsTurnOn(){ S.stepsOn=true; S.stepsAsked=true; save();
+  if(NativeSteps.hasPermission()){ window.onStepPermission(true); } else NativeSteps.requestPermission(); }
 setInterval(()=>{ if(document.visibilityState==="visible"&&tab==="today") window.onAppResume(); },60000);
 
 function activityCard(k){
@@ -1334,12 +1386,13 @@ function activityCard(k){
   <div style="text-align:right"><div class="muted small">From steps</div><b>${b.steps} kcal</b></div></div>
   <div class="bar" style="height:9px;margin-top:6px"><i style="width:${Math.min(100,st/g*100)}%;background:#22c55e"></i></div>`;
   if(isToday&&hasNative()&&L.stepsManual==null){
-    let sensorOk=true; try{ sensorOk=NativeSteps.hasSensor(); }catch(e){}
-    if(!sensorOk||stepState==="nosensor") h+=`<div class="muted small">This phone has no step sensor. Tap "Type steps" to enter steps from another app.</div>`;
+    const mode=stepMode();
+    if(mode==="none") h+=`<div class="muted small">This phone has no step or motion sensor. Tap "Type steps" to enter steps from another app.</div>`;
     else if(!S.stepsOn||!NativeSteps.hasPermission()) h+=`<button class="btn block" style="margin-top:8px" onclick="stepsTurnOn()">Turn on step counting</button><div class="muted small" style="margin-top:4px">Uses your phone's built-in step counter. Works even when the app is closed.</div>`;
     else{
       const sy=S.stepSync; const startedToday=sy&&sy.start&&dkey(new Date(sy.start))===k;
-      h+=`<div class="row between" style="margin-top:6px"><span class="muted small">${startedToday?"Counting started today at "+new Date(sy.start).toLocaleTimeString("en-IN",{hour:"numeric",minute:"2-digit"}):"Counted by your phone"}</span><button class="btn ghost" onclick="NativeSteps.readSteps();toast('Updating steps…')">↻ Update</button></div>`;
+      if(mode==="motion") h+=`<div class="muted small" style="margin-top:6px">Counting automatically with the motion sensor – keep your phone in your pocket or hand. A small "Counting steps" notification shows while it works.</div>`;
+      else h+=`<div class="row between" style="margin-top:6px"><span class="muted small">${startedToday?"Counting started today at "+new Date(sy.start).toLocaleTimeString("en-IN",{hour:"numeric",minute:"2-digit"}):"Counted automatically by your phone's step sensor"}</span><button class="btn ghost" onclick="NativeSteps.readSteps();toast('Updating steps…')">↻</button></div>`;
     }
   }
   h+=`<div class="row" style="gap:8px;margin-top:8px"><button class="btn light" style="flex:1" onclick="stepsSheet('${k}')">${L.stepsManual!=null?"Edit steps":"Type steps"}</button><button class="btn light" style="flex:1" onclick="exSheet('${k}')">+ Add exercise</button></div>`;
@@ -1442,7 +1495,7 @@ function rToday(){
   h+=`</div>`;
   { const days=Object.keys(S.logs).filter(x=>S.logs[x].items.length).length;
     if(days>=7&&(!S.lastBackup||Date.now()-S.lastBackup>14*864e5)&&k===dkey(new Date()))
-      h+=`<div class="card" style="background:var(--warnbg);border-color:var(--warnline)"><b>Keep your data safe</b><div class="muted small" style="margin:4px 0 8px">You have ${days} days of food logs. Make a backup so you never lose them.</div><button class="btn" onclick="backupSheet()">Make a backup</button></div>`; }
+      h+=`<div class="card" style="background:var(--warnbg);border-color:var(--warnline)"><b>Keep your data safe</b><div class="muted small" style="margin:4px 0 8px">You have ${days} days of food logs. Make a backup so you never lose them.</div><button class="btn" onclick="saveBackupFile()">Save backup file</button></div>`; }
   if(updInfo&&!updInfo.native&&k===dkey(new Date())) h+=`<div class="card" style="background:var(--soft);border-color:transparent"><b>New version ${esc(updInfo.version)} is ready</b><div class="muted small" style="margin:4px 0 8px">${esc(updInfo.notes||"New features and fixes.")}</div><button class="btn" onclick="tab='reminders';render()">See update</button></div>`;
   h+=quickCard(k);
   h+=activityCard(k);
@@ -1586,10 +1639,23 @@ async function onlineSearch(){
 let aiBusy=false, aiErr="", aiStart=0;
 let AIR=null; // {q, dishes:[{name,serving,ings:[...]}], questions:[], answers:{}, extra:"", note}
 function aiTick(){ if(!aiBusy) return; const el=$("#aiSec"); if(el) el.textContent=Math.round((Date.now()-aiStart)/1000)+" s"; setTimeout(aiTick,500); }
-function aiCfg(){ if(!S.ai) S.ai={provider:"gemini",key:"",model:"",modelKey:""}; return S.ai; }
-function aiReady(){ return !!aiCfg().key; }
+/* Shared AI helper (Cloudflare Worker) – when this link is filled, app users need NO key. Your key stays on the server. */
+const AI_SERVER = "";
+const APP_TAG = "nutritrack-1";
+function aiCfg(){ if(!S.ai) S.ai={provider:"gemini",key:"",model:"",modelKey:""}; if(!S.ai.mode) S.ai.mode=AI_SERVER?"server":"own"; return S.ai; }
+function useServer(){ const A=aiCfg(); return !!AI_SERVER&&(A.mode==="server"||!A.key); }
+function aiReady(){ return useServer()||!!aiCfg().key; }
+function deviceId(){ if(!S.deviceId){ S.deviceId=(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2)); save(); } return S.deviceId; }
+async function serverCall(path,body,ms=40000){
+  const r=await hget(AI_SERVER.replace(/\/$/,"")+path,{method:"POST",headers:{"Content-Type":"application/json","X-App":APP_TAG,"X-Device":deviceId()},body:JSON.stringify(body)},ms);
+  if(!r.ok) throw {status:r.status,msg:(r.j&&r.j.error)||""};
+  return r.j;
+}
 function aiSetupHTML(inSearch){
   const A=aiCfg();
+  if(AI_SERVER&&!inSearch) return `<div><b>AI search</b><div class="muted small" style="margin-top:4px">Built-in AI is ready – no key needed.</div>
+    <label>Which AI to use</label><select onchange="aiCfg().mode=this.value;save();render(true)"><option value="server" ${A.mode==="server"?"selected":""}>Built-in AI (free, no key needed)</option><option value="own" ${A.mode==="own"?"selected":""}>My own key (advanced)</option></select>
+    ${A.mode==="own"?aiKeyHTML(A):`<button class="btn light block" style="margin-top:10px" onclick="aiTest()">Test AI</button>`}</div>`;
   return `<div><b>${inSearch?"Set up AI search (one time, free)":"AI search"}</b>`+aiKeyHTML(A)+`</div>`;
 }
 function aiKeyHTML(A){
@@ -1681,9 +1747,12 @@ async function aiCall(prompt,img){
 }
 function aiErrText(e){
   const s=e&&e.status, m=(e&&e.msg)||"";
+  if(m==="daily_limit") return "You have used today's free AI searches. Please try again tomorrow, or use the Food list tab.";
+  if(m==="busy") return "AI is very busy right now. Please try again in a minute.";
+  if(m==="ai_failed") return "AI could not answer right now. Please try again.";
   if(e&&e.name==="AbortError") return "AI took too long. Please try again.";
   if(m&&/photo/.test(m)) return m;
-  if(s===400&&/key/i.test(m)||s===401||s===403) return "Your AI key is not working. Please check the key in Profile → AI search.";
+  if(!useServer()&&(s===400&&/key/i.test(m)||s===401||s===403)) return "Your AI key is not working. Please check the key in Profile → AI search.";
   if(s===429) return "Free AI limit reached for now. Please wait a minute and try again.";
   if(!s) return m&&m!=="Failed to fetch"?"AI error: "+m:"Could not connect. Please check your internet.";
   return "AI error ("+s+"). Please try again.";
@@ -1776,6 +1845,7 @@ function renderAI(box){
   <button class="btn block" style="margin-top:10px" onclick="aiUpdate()">✨ Update result</button></div>`;
   if(AIR.note) h+=`<div class="muted small" style="margin-top:8px">💡 ${esc(AIR.note)}</div>`;
   h+=`<div class="muted small" style="margin-top:6px">AI uses standard nutrition tables (IFCT India / USDA). Values are good estimates, not exact.</div>`;
+  h+=`<button class="btn ghost" style="margin-top:6px;color:var(--muted);font-size:13px" onclick="reportSheet()">🚩 Report a problem with this AI answer</button>`;
   box.innerHTML=h;
 }
 /* If the AI forgot an extra the user typed (e.g. "2 tsp oil"), add it from the food list; "no sugar" removes it */
@@ -1800,12 +1870,30 @@ function addIng(di){
   if(!ok.length){ toast("Not in the food list – type it in “Anything else” and tap Update"); return; }
   ok.forEach(x=>AIR.dishes[di].ings.push(ingFromLocal(x))); showResults(); toast("Ingredient added");
 }
+function reportSheet(){
+  const R=["Wrong nutrition numbers","Offensive or harmful","Not about food","Other problem"];
+  $("#sheetBox").innerHTML=`<div class="row between"><h2 style="margin:0;font-size:18px">Report AI answer</h2><button class="x" onclick="closeSheet()">✕</button></div>
+  <div class="muted small" style="margin-top:4px">Tell us what is wrong. The report goes to the app maker.</div>
+  ${R.map((r,i)=>`<label style="display:flex;gap:10px;align-items:center;font-size:15px;color:var(--ink);margin:10px 0"><input type="radio" name="rr" value="${r}" style="width:auto" ${i===0?"checked":""}> ${r}</label>`).join("")}
+  <label>More details (optional)</label><input id="rc" placeholder="What was wrong?">
+  <button class="btn block" style="margin-top:14px" onclick="sendReport()">Send report</button>`;
+  $("#sheet").classList.add("show");
+}
+async function sendReport(){
+  const reason=(document.querySelector('input[name="rr"]:checked')||{}).value||"Other";
+  const rp={reason,comment:$("#rc").value.trim(),query:AIR?AIR.q:"",answer:AIR?JSON.stringify(AIR.dishes.map(d=>({n:d.name,i:d.ings.map(i=>i.name+" "+Math.round(i.g)+"g "+Math.round(i.k)+"kcal")}))):""};
+  closeSheet(); if(!S.reports) S.reports=[]; S.reports.unshift({...rp,time:new Date().toISOString()}); S.reports=S.reports.slice(0,50); save();
+  if(AI_SERVER){ try{ await serverCall("/report",rp,15000); }catch(e){} }
+  if(AIR&&S.aiCache) delete S.aiCache[normQ(AIR.q)];
+  toast("Thank you – report sent");
+}
 function ingG(di,ii,v){ const i=AIR.dishes[di].ings[ii]; const g=Math.max(0,parseFloat(v)||0);
   i.g=g; i.k=i.per.k*g; i.p=i.per.p*g; i.c=i.per.c*g; i.f=i.per.f*g; i.fib=i.per.fib*g; if(i.per.m) i.m=scaleM(i.per.m,g); showResults(); }
 function ingDel(di,ii){ AIR.dishes[di].ings.splice(ii,1); if(!AIR.dishes[di].ings.length) AIR.dishes.splice(di,1); showResults(); }
 function aiPick(qi,o){ const x=AIR.questions[qi]; AIR.answers[x.q]=AIR.answers[x.q]===o?"":o; if(!AIR.answers[x.q]) delete AIR.answers[x.q]; showResults(); }
 function aiType(qi,v){ const x=AIR.questions[qi]; v=v.trim(); if(v) AIR.answers[x.q]=v; else delete AIR.answers[x.q]; }
 async function aiGet(a){ // a = {q, answers, extra, prev}
+  if(useServer()){ const r=await serverCall("/ai",a); return parseAI(r.text); }
   return await aiCall(aiPrompt(a.q,a.answers,a.extra,a.prev));
 }
 async function aiRun(a){
@@ -1894,7 +1982,9 @@ async function photoAsk(){
   const P=photoPending; if(!P) return;
   aiBusy=true; aiErr=""; aiStart=Date.now(); showResults(); aiTick();
   try{
-    const out=cleanAI(await aiCall(photoPrompt(note.trim()),P.big.split(",")[1])); aiBusy=false;
+    const img=P.big.split(",")[1];
+    const raw=useServer()?parseAI((await serverCall("/photo",{img,note:note.trim()},60000)).text):await aiCall(photoPrompt(note.trim()),img);
+    const out=cleanAI(raw); aiBusy=false;
     const names=out.dishes.map(d=>d.name).join(", ");
     AIR={q:"Food in photo: "+names+(note?" ("+note+")":""),photo:P.thumb,dishes:out.dishes,questions:out.questions,answers:{},extra:"",note:out.note};
     if(!AIR.dishes.length) aiErr=out.note||"AI could not see food in this photo. Try another photo.";
@@ -2029,7 +2119,7 @@ function rPlan(){
         ${list.map(a=>`<div class="item"><span>${esc(a.n)}</span><span class="muted small" style="text-align:right">${r1(a.q)} × ${esc(a.unit)}<br>≈ ${a.g>=1000?r1(a.g/1000)+" kg":Math.round(a.g)+" g"}</span></div>`).join("")}</div>`;
     }
   }
-  h+=`<button class="btn light block" style="margin-bottom:12px" onclick="if(confirm('Make a completely new 4-week plan?')){makePlan();planDayI=null;planWeek=null;render()}">Make a new 4-week plan</button>
+  h+=`<button class="btn light block" style="margin-bottom:12px" onclick="appConfirm('Make a new 4-week plan?','Your current plan will be replaced with new meals.','Make new plan',()=>{makePlan();planDayI=null;planWeek=null;render();toast('New 4-week plan ready')})">Make a new 4-week plan</button>
   <div class="card"><h2>Simple tips</h2><div class="muted" style="line-height:1.6">• Drink ${T.water} glasses of water a day.<br>• Fill half your plate with salad or sabzi.<br>• Use less oil and ghee – 1 tsp ghee = 45 kcal.<br>• Choose fruit over juice, and roasted snacks over fried.<br>• Eat dinner 2–3 hours before sleep.</div></div>`;
   $("#main").innerHTML=h;
 }
@@ -2320,11 +2410,15 @@ function rProfile(){
     <div class="card"><h2>Backup &amp; restore</h2>
       <div class="muted small" style="line-height:1.5">Your data is saved only on this phone. Make a backup so you don't lose it if you change phone or remove the app.<br>
       ${S.lastBackup?`Last backup: <b>${new Date(S.lastBackup).toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"})}</b>`:"<b>No backup yet.</b>"}</div>
-      <button class="btn block" style="margin-top:10px" onclick="backupSheet()">Make a backup</button>
-      <button class="btn light block" style="margin-top:8px" onclick="restoreSheet()">Restore from a backup</button></div>
+      <button class="btn block" style="margin-top:10px" onclick="saveBackupFile()">Save backup file</button>
+      <div class="muted small" style="margin-top:4px">Saves a file (for example in Downloads). Keep it on your phone, Google Drive or email it to yourself.</div>
+      <label class="btn light block" style="margin-top:10px;text-align:center">Restore from backup file<input type="file" accept=".json,application/json,text/plain" style="display:none" onchange="restoreFromFile(this)"></label>
+      ${hasFile()?`<div class="row between" style="margin-top:12px"><div><b style="font-size:14px">Monthly auto-backup</b><div class="muted small">Saves a backup file in Downloads/NutriTrack once a month.</div></div><input type="checkbox" style="width:24px;height:24px" ${S.autoBackup!==false?"checked":""} onchange="S.autoBackup=this.checked;save()"></div>`:""}
+      <details style="margin-top:10px"><summary class="muted small" style="cursor:pointer">Other ways (backup code)</summary>
+      <button class="btn ghost" onclick="backupSheet()">Copy backup as text code</button><br><button class="btn ghost" onclick="restoreSheet()">Restore from text code</button></details></div>
     <div class="card"><h2>About</h2><div class="muted small">NutriTrack version ${APP_VERSION}</div>
-      <details style="margin-top:6px"><summary class="muted small" style="cursor:pointer">Update link (advanced)</summary><input id="updU" style="margin-top:6px;font-size:12px" value="${esc(S.updUrl||DEFAULT_UPDATE_URL)}"><button class="btn light" style="margin-top:6px" onclick="S.updUrl=$('#updU').value.trim();save();checkUpdate(true)">Save &amp; check</button></details></div>
-    <div class="card"><h2>Your data</h2><div class="muted small">Your food logs, weight and profile stay on this phone. When you use AI search, only the food text you type is sent to the AI to work out the nutrition.</div>
+</div>
+    <div class="card"><h2>Your data</h2><div class="muted small">Your food logs, weight and profile stay on this phone. When you use AI search, only the food text or photo you choose is sent to the AI to work out the nutrition.</div>
     <button class="btn red block" style="margin-top:10px" onclick="resetAll()">Delete all my data</button></div>`;
   }
   $("#main").innerHTML=h;
@@ -2339,7 +2433,7 @@ function saveProfile(){
   save(); toast("Saved! Your target is "+targets(p).kcal+" kcal/day");
   if(first){tab="today"} render();
 }
-function resetAll(){ if(confirm("Delete all food logs, weights and profile? This cannot be undone.")){ try{localStorage.removeItem(KEY)}catch(e){} load(); tab="profile"; render(); } }
+function resetAll(){ appConfirm("Delete all your data?","All food logs, weights and your profile will be deleted from this phone. This cannot be undone.","Delete everything",()=>{ try{localStorage.removeItem(KEY)}catch(e){} load(); tab="profile"; render(); },true); }
 
 /* ---------- NAV ---------- */
 document.querySelectorAll("nav button").forEach(b=>b.addEventListener("click",()=>{tab=b.dataset.t;if(tab==="today")curDate=new Date();render()}));
@@ -2354,7 +2448,8 @@ load();
   try{ if(!S.profile&&hasUpd()){ const code=NativeUpd.kept(); if(code){ const d=await unpackData(code); if(d&&d.logs){ S=Object.assign(S,d); save(); render(); toast("Your data is back ✓"); } } } }catch(e){} })();
 applyTheme(); render();
 setTimeout(()=>window.onAppResume(),800);
-setTimeout(()=>{ try{ makeAutoNotes(); remApply(); }catch(e){} try{ if(hasUpd()) NativeUpd.ok(); }catch(e){}
+setTimeout(()=>{ try{ makeAutoNotes(); remApply(); autoBackup(); }catch(e){}
+  try{ if(hasNative()&&S.profile&&!S.stepsAsked&&stepMode()!=="none") stepsTurnOn(); }catch(e){} try{ if(hasUpd()) NativeUpd.ok(); }catch(e){}
   if(!S.lastUpdCheck||Date.now()-S.lastUpdCheck>6*36e5) checkUpdate(false); },1500);
 </script>
 </body>
