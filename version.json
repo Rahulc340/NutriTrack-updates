@@ -1,6 +1,1 @@
-{
-  "version": "1.6.1",
-  "notes": "Automatic steps, backup files, YouTube workout videos and safer AI.",
-  "nativeVersion": 7,
-  "apkNotes": "New phone features: automatic step counting, backup files, and updates that download and install from inside the app."
-}
+{"version":"1.8.2","notes":"New clean-style workout pictures: start and finish, 3 numbered steps, target muscles. Works without internet.","nativeVersion":7,"apkNotes":"New phone features: automatic step counting, backup files, and updates that download and install from inside the app."}
