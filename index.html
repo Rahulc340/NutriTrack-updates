@@ -1208,26 +1208,32 @@ function logRoutine(ri){
 (()=>{const st=document.createElement("style");st.textContent=FIG_CSS;document.head.appendChild(st);})();
 
 /* ================= APP VERSION & IN-APP UPDATES ================= */
-const APP_VERSION = "1.6.0";
+const APP_VERSION = "1.6.1";
 const DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/Rahulc340/NutriTrack-updates/main/";
 const hasUpd=()=>typeof NativeUpd!=="undefined";
 function verGt(a,b){const x=String(a).split(".").map(Number),y=String(b).split(".").map(Number);for(let i=0;i<Math.max(x.length,y.length);i++){if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0)}return false}
 let updInfo=null, updBusy=false;
+/* Two kinds of update:
+   1. app screen (index.html) – "Update now", installs in seconds inside the app
+   2. phone part (APK)        – "Download & install", the app downloads the new APK and opens Android's install screen */
+let appInfo=null, apkPct=null;
+function nativeVer(){ try{ return NativeUpd.nativeVersion?NativeUpd.nativeVersion():5; }catch(e){ return 5; } }
 async function checkUpdate(manual){
   const base=(S.updUrl||DEFAULT_UPDATE_URL).replace(/\/?$/,"/");
   try{ const r=await hget(base+"version.json?t="+Date.now(),{cache:"no-store"},15000);
     if(!r.ok||!r.j||!r.j.version) throw 0;
     S.lastUpdCheck=Date.now(); save();
-    if(verGt(r.j.version,APP_VERSION)){ updInfo=r.j;
-      if(!(S.inbox||[]).some(n=>n.key==="upd"+r.j.version)) addNote("upd"+r.j.version,"Update available – version "+r.j.version,(r.j.notes||"New features and fixes.")+" Open Reminders → Update to install it.");
-      if(manual) toast("New version "+r.j.version+" is ready to install");
-    } else if(manual) toast("You have the latest version ("+APP_VERSION+")");
+    const j=r.j; let found=false;
+    updInfo=verGt(j.version,APP_VERSION)?j:null;
+    appInfo=(hasUpd()&&j.nativeVersion&&j.nativeVersion>nativeVer())?{...j,apk:j.apk||base+"app-debug.apk"}:null;
+    if(updInfo){ found=true; addNote("upd"+j.version,"Update available – version "+j.version,(j.notes||"New features and fixes.")+" Tap the 🔔 bell → Update now."); }
+    if(appInfo){ found=true; addNote("apk"+j.nativeVersion,"New app version to install",(j.apkNotes||"A new version of the app is ready.")+" Tap the 🔔 bell → Download & install."); }
+    if(manual) toast(found?"Update ready – see the 🔔 bell page":"You have the latest version ("+APP_VERSION+")");
     if(tab==="reminders"||tab==="today") render(true);
   }catch(e){ if(manual) toast("Could not check for updates. Check your internet."); }
 }
 async function installUpdate(){
   if(!updInfo||updBusy) return;
-  if(updInfo.native){ toast("This update needs a new app install – see the note below"); return; }
   if(!hasUpd()){ toast("Updates install inside the Android app"); return; }
   updBusy=true; render(true);
   const base=(S.updUrl||DEFAULT_UPDATE_URL).replace(/\/?$/,"/");
@@ -1239,7 +1245,34 @@ async function installUpdate(){
     toast("Update installed – restarting…"); setTimeout(()=>NativeUpd.restart(),700);
   }catch(e){ updBusy=false; render(true); toast("Update failed. Please try again later."); }
 }
-
+async function installApp(){
+  if(!appInfo) return;
+  try{ NativeUpd.keep(await packData()); }catch(e){}   // safety copy of data first
+  if(!(hasUpd()&&NativeUpd.installApk)){   // older app: the button is a link – the browser downloads the APK
+    toast("Downloading in your browser – then tap the file to install"); return; }
+  if(!NativeUpd.canInstall()){
+    appConfirm("Allow app updates","Android needs your OK once: on the next screen, turn on “Allow from this source” for NutriTrack, then come back and tap Download & install again.","Open settings",()=>NativeUpd.openInstallSettings());
+    return; }
+  apkPct=0; render(true); NativeUpd.installApk(appInfo.apk);
+}
+window.onApkProgress=function(p){ apkPct=p; const el=$("#apkBar"); if(el){ el.style.width=p+"%"; $("#apkTxt").textContent="Downloading… "+p+"%"; } else if(tab==="reminders") render(true); };
+window.onApkStatus=function(code,msg){ // code: ready | done | fail
+  if(code==="ready"){ apkPct=100; toast("Tap Install on the next screen"); }
+  else if(code==="fail"){ apkPct=null; toast("Install did not finish"+(msg?": "+msg:"")+". Please try again."); }
+  if(tab==="reminders") render(true);
+};
+function updateCards(){
+  let h="";
+  if(updInfo) h+=`<div style="font-size:14px;line-height:1.5"><b>Version ${esc(updInfo.version)} is ready.</b><br>${esc(updInfo.notes||"")}</div>
+    <button class="btn block" style="margin-top:10px" onclick="installUpdate()" ${updBusy?"disabled":""}>${updBusy?"Installing…":"Update now"}</button><div class="muted small" style="margin-top:4px">Installs inside the app in a few seconds. Your data stays.</div>`;
+  if(appInfo){ const inApp=hasUpd()&&NativeUpd.installApk;
+    h+=`<div style="font-size:14px;line-height:1.5;margin-top:${updInfo?14:0}px"><b>New app version to install.</b><br>${esc(appInfo.apkNotes||"Adds new phone features.")}</div>`;
+    if(apkPct!=null) h+=`<div class="bar" style="height:10px;margin-top:10px"><i id="apkBar" style="width:${apkPct}%;background:var(--brand2)"></i></div><div class="muted small" id="apkTxt">${apkPct>=100?"Download finished – tap Install":"Downloading… "+apkPct+"%"}</div>`;
+    h+=inApp?`<button class="btn block" style="margin-top:10px" onclick="installApp()">Download &amp; install</button>`:`<a class="btn block" style="display:block;text-align:center;text-decoration:none;margin-top:10px" href="${esc(appInfo.apk)}" target="_blank" rel="noopener" onclick="installApp()">Download new app</a>`;
+    h+=`
+      <div class="muted small" style="margin-top:4px">${inApp?"The app downloads the update and opens Android's install screen – tap Install. Your data stays.":"Your browser downloads the new app. When it finishes, tap the file and tap Install / Update. Your data stays."}</div>`; }
+  return h;
+}
 /* ================= NOTIFICATIONS (in-app list) ================= */
 function addNote(key,title,text){ if(!S.inbox) S.inbox=[]; if(key&&S.inbox.some(n=>n.key===key)) return;
   S.inbox.unshift({key,title,text,t:Date.now(),read:false}); S.inbox=S.inbox.slice(0,40); save(); updateBell(); }
@@ -1281,13 +1314,12 @@ let remEdit=null;
 function rReminders(){
   $("#hTitle").textContent="Reminders"; $("#hSub").textContent="Notifications and reminders";
   const R=remCfg(); (S.inbox||[]).forEach(n=>n.read=true); save(); updateBell();
+  if(!S.lastUpdCheck||Date.now()-S.lastUpdCheck>10*60000) setTimeout(()=>checkUpdate(false),300);
   let perm=true; try{ perm=!hasRem()||NativeRem.hasPermission(); }catch(e){}
   let h="";
   // update card
   h+=`<div class="card"><h2>App update <span class="muted small">version ${APP_VERSION}</span></h2>`;
-  if(updInfo) h+=`<div style="font-size:14px;line-height:1.5"><b>Version ${esc(updInfo.version)} is ready.</b><br>${esc(updInfo.notes||"")}</div>
-    ${updInfo.native?`<div class="muted small" style="margin-top:6px">This update changes the phone part of the app, so it must be installed once from GitHub (download NutriTrack-APK).</div>`
-     :`<button class="btn block" style="margin-top:10px" onclick="installUpdate()" ${updBusy?"disabled":""}>${updBusy?"Installing…":"Update now"}</button><div class="muted small" style="margin-top:4px">Installs inside the app in a few seconds. Your data stays.</div>`}`;
+  if(updInfo||appInfo) h+=updateCards();
   else h+=`<div class="muted small">You have the latest version.${S.lastUpdCheck?" Last checked "+new Date(S.lastUpdCheck).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"})+".":""}</div><button class="btn light block" style="margin-top:8px" onclick="checkUpdate(true)">Check for update</button>`;
   h+=`</div>`;
   // reminders
@@ -1496,7 +1528,7 @@ function rToday(){
   { const days=Object.keys(S.logs).filter(x=>S.logs[x].items.length).length;
     if(days>=7&&(!S.lastBackup||Date.now()-S.lastBackup>14*864e5)&&k===dkey(new Date()))
       h+=`<div class="card" style="background:var(--warnbg);border-color:var(--warnline)"><b>Keep your data safe</b><div class="muted small" style="margin:4px 0 8px">You have ${days} days of food logs. Make a backup so you never lose them.</div><button class="btn" onclick="saveBackupFile()">Save backup file</button></div>`; }
-  if(updInfo&&!updInfo.native&&k===dkey(new Date())) h+=`<div class="card" style="background:var(--soft);border-color:transparent"><b>New version ${esc(updInfo.version)} is ready</b><div class="muted small" style="margin:4px 0 8px">${esc(updInfo.notes||"New features and fixes.")}</div><button class="btn" onclick="tab='reminders';render()">See update</button></div>`;
+  if((updInfo||appInfo)&&k===dkey(new Date())) h+=`<div class="card" style="background:var(--soft);border-color:transparent"><b>${updInfo?"New version "+esc(updInfo.version)+" is ready":"New app version to install"}</b><div class="muted small" style="margin:4px 0 8px">${esc((updInfo&&updInfo.notes)||(appInfo&&appInfo.apkNotes)||"New features and fixes.")}</div><button class="btn" onclick="tab='reminders';render()">See update</button></div>`;
   h+=quickCard(k);
   h+=activityCard(k);
   const W=T.water, wn=L.water||0;

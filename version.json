@@ -1,5 +1,6 @@
 {
-  "version": "1.6.0",
-  "native": true,
-  "notes": "Automatic step counting, backup files, YouTube workout videos and safer AI. This update needs a one-time install of the new APK from GitHub."
+  "version": "1.6.1",
+  "notes": "Automatic steps, backup files, YouTube workout videos and safer AI.",
+  "nativeVersion": 7,
+  "apkNotes": "New phone features: automatic step counting, backup files, and updates that download and install from inside the app."
 }
